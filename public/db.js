@@ -33,8 +33,14 @@ const Local = (() => {
 
   const nid = (t) => (state.seq[t] = (state.seq[t] || 0) + 1);
   function fresh() {
-    state = { version: 1, seq: {}, settings: {}, meta: {}, exercises: [], workouts: [], sets: [], foods: [], food_log: [], weights: [] };
+    state = { version: 1, seq: {}, settings: {}, meta: {}, exercises: [], workouts: [], sets: [], foods: [], food_log: [], weights: [], recipes: [], routines: [] };
     for (const [name, muscle, type, met] of SEED) state.exercises.push({ id: nid('exercises'), name, muscle, type, met, note: '', custom: 0 });
+  }
+
+  // Anciennes données (versions < 1.1) : on ajoute les nouvelles listes sans toucher au reste.
+  function ensureShape() {
+    state.seq ||= {}; state.settings ||= {}; state.meta ||= {};
+    state.recipes ||= []; state.routines ||= [];
   }
 
   /* ---------- persistance ---------- */
@@ -81,6 +87,7 @@ const Local = (() => {
       });
     } catch { memoryOnly = true; idb = null; }
     if (!state) { fresh(); await save().catch(() => {}); }
+    ensureShape();
     try { navigator.storage?.persist?.(); } catch { /* facultatif */ }
   })();
 
@@ -175,7 +182,7 @@ const Local = (() => {
       if (ex) return ex;
     }
     const food = { id: nid('foods'), barcode: f.barcode || null, name: f.name, brand: f.brand || '', kcal: f.kcal, protein: f.protein,
-      carbs: f.carbs, fat: f.fat, serving: f.serving || 0, custom: f.custom ? 1 : 0 };
+      carbs: f.carbs, fat: f.fat, serving: f.serving || 0, custom: f.custom ? 1 : 0, fav: 0, recipe_id: null };
     state.foods.push(food);
     return food;
   }
@@ -317,7 +324,7 @@ const Local = (() => {
     if (!term) return { items: [], offline: false };
     const t = term.toLowerCase();
     const items = state.foods.filter((f) => f.name.toLowerCase().includes(t) || f.brand.toLowerCase().includes(t))
-      .sort((a, b) => b.custom - a.custom || a.name.localeCompare(b.name)).slice(0, 20);
+      .sort((a, b) => (b.fav || 0) - (a.fav || 0) || b.custom - a.custom || a.name.localeCompare(b.name)).slice(0, 20);
     let offline = false;
     if (term.length >= 3) {
       try {
@@ -341,6 +348,68 @@ const Local = (() => {
       carbs: nz(body.carbs), fat: nz(body.fat), serving: nz(body.serving), custom: true });
   });
 
+  // favoris, aliments perso, recettes
+  R('GET', '/foods/favorites', () => state.foods.filter((f) => f.fav).sort((a, b) => a.name.localeCompare(b.name)));
+  R('GET', '/foods/mine', () => state.foods.filter((f) => f.custom).sort((a, b) => a.name.localeCompare(b.name)));
+  R('PUT', '/foods/:id', ({ params, body }) => {
+    const f = state.foods.find((x) => x.id === +params.id);
+    if (!f) throw new Error('Introuvable');
+    if (body.fav !== undefined) f.fav = body.fav ? 1 : 0;
+    if (body.name !== undefined) { // modification des valeurs : seulement pour tes propres aliments (pas les recettes ni Open Food Facts)
+      if (!f.custom || f.recipe_id) throw new Error('Cet aliment ne peut pas être modifié');
+      const name = String(body.name || '').trim();
+      if (!name || body.kcal === '' || body.kcal == null || !isFinite(+body.kcal)) throw new Error('Nom et calories requis');
+      const barcode = String(body.barcode || '').replace(/\D/g, '') || null;
+      if (barcode && state.foods.some((x) => x.barcode === barcode && x.id !== f.id)) throw new Error('Ce code-barres existe déjà');
+      Object.assign(f, { name, brand: String(body.brand || '').trim(), barcode, kcal: nz(body.kcal), protein: nz(body.protein),
+        carbs: nz(body.carbs), fat: nz(body.fat), serving: nz(body.serving) });
+    }
+    return f;
+  });
+  R('DELETE', '/foods/:id', ({ params }) => {
+    const f = state.foods.find((x) => x.id === +params.id);
+    if (!f) return { ok: true };
+    if (!f.custom) throw new Error('Seuls tes aliments et tes recettes peuvent être supprimés');
+    state.foods = state.foods.filter((x) => x.id !== f.id);
+    if (f.recipe_id) state.recipes = state.recipes.filter((r) => r.id !== f.recipe_id);
+    return { ok: true }; // le journal garde ses valeurs : l'historique ne change pas
+  });
+
+  // Une recette est enregistrée comme un aliment (valeurs pour 100 g) : recherche, favoris et journal fonctionnent pareil.
+  R('GET', '/recipes/:id', ({ params }) => {
+    const r = state.recipes.find((x) => x.id === +params.id);
+    if (!r) throw new Error('Recette introuvable');
+    return { ...r, fav: state.foods.find((f) => f.id === r.food_id)?.fav || 0 };
+  });
+  R('POST', '/recipes', ({ body }) => {
+    const name = String(body.name || '').trim();
+    if (!name) throw new Error('Donne un nom à la recette');
+    const items = (Array.isArray(body.items) ? body.items : []).map((i) => ({
+      name: String(i.name || '').trim() || 'Ingrédient', grams: nz(i.grams),
+      kcal: nz(i.kcal), protein: nz(i.protein), carbs: nz(i.carbs), fat: nz(i.fat), // valeurs pour 100 g
+    })).filter((i) => i.grams > 0);
+    if (!items.length) throw new Error('Ajoute au moins un ingrédient');
+    const sum = { grams: 0, kcal: 0, protein: 0, carbs: 0, fat: 0 };
+    for (const i of items) {
+      const k = i.grams / 100;
+      sum.grams += i.grams; sum.kcal += i.kcal * k; sum.protein += i.protein * k; sum.carbs += i.carbs * k; sum.fat += i.fat * k;
+    }
+    const total = nz(body.total_grams) > 0 ? nz(body.total_grams) : sum.grams; // poids final (après cuisson)
+    const portions = Math.max(1, nz(body.portions, 1));
+    let rec = body.id ? state.recipes.find((x) => x.id === +body.id) : null;
+    if (!rec) { rec = { id: nid('recipes') }; state.recipes.push(rec); }
+    let food = state.foods.find((f) => f.id === rec.food_id);
+    if (!food) {
+      food = { id: nid('foods'), barcode: null, brand: 'Recette', custom: 1, fav: 0, recipe_id: rec.id };
+      state.foods.push(food);
+      rec.food_id = food.id;
+    }
+    Object.assign(rec, { name, items, total_grams: r1(total), portions });
+    Object.assign(food, { name, kcal: r1((sum.kcal / total) * 100), protein: r1((sum.protein / total) * 100),
+      carbs: r1((sum.carbs / total) * 100), fat: r1((sum.fat / total) * 100), serving: r1(total / portions) });
+    return food;
+  });
+
   // journal alimentaire
   R('GET', '/log', ({ q }) => {
     if (!isDate(q.date)) throw new Error('Date invalide');
@@ -358,6 +427,101 @@ const Local = (() => {
   });
   R('DELETE', '/log/:id', ({ params }) => { state.food_log = state.food_log.filter((i) => i.id !== +params.id); return { ok: true }; });
 
+  // séances types : listes d'exercices avec leurs propres séries
+  const resolveRoutine = (r) => ({
+    id: r.id, name: r.name,
+    exercises: r.exercises.filter((x) => exById(x.exercise_id)).map((x) => {
+      const e = exById(x.exercise_id);
+      return { exercise_id: e.id, name: e.name, muscle: e.muscle, type: e.type, sets: x.sets };
+    }),
+  });
+  function cleanRoutineExercises(list) {
+    const out = [];
+    for (const x of Array.isArray(list) ? list : []) {
+      if (!exById(+x.exercise_id)) continue;
+      const sets = (Array.isArray(x.sets) ? x.sets : []).map((s) => ({ reps: Math.round(nz(s.reps)), weight: nz(s.weight), minutes: nz(s.minutes) }));
+      if (sets.length) out.push({ exercise_id: +x.exercise_id, sets });
+    }
+    return out;
+  }
+  function saveRoutine(id, name, exercises) {
+    name = String(name || '').trim();
+    if (!name) throw new Error('Donne un nom à la séance type');
+    const exs = cleanRoutineExercises(exercises);
+    if (!exs.length) throw new Error('Ajoute au moins un exercice avec une série');
+    let r = id ? state.routines.find((x) => x.id === +id) : null;
+    if (!r) { r = { id: nid('routines') }; state.routines.push(r); }
+    Object.assign(r, { name, exercises: exs });
+    return resolveRoutine(r);
+  }
+  R('GET', '/routines', () => state.routines.map(resolveRoutine).sort((a, b) => a.name.localeCompare(b.name)));
+  R('GET', '/routines/:id', ({ params }) => {
+    const r = state.routines.find((x) => x.id === +params.id);
+    if (!r) throw new Error('Séance type introuvable');
+    return resolveRoutine(r);
+  });
+  R('POST', '/routines', ({ body }) => saveRoutine(body.id, body.name, body.exercises));
+  R('POST', '/routines/from-workout', ({ body }) => {
+    if (!isDate(body.date)) throw new Error('Date invalide');
+    const d = workoutDetail(body.date);
+    if (!d.exercises.length) throw new Error("Cette journée n'a pas d'exercices à enregistrer");
+    return saveRoutine(null, body.name, d.exercises.map((b) => ({
+      exercise_id: b.exercise.id, sets: b.sets.map(({ reps, weight, minutes }) => ({ reps, weight, minutes })) })));
+  });
+  R('DELETE', '/routines/:id', ({ params }) => { state.routines = state.routines.filter((r) => r.id !== +params.id); return { ok: true }; });
+  R('POST', '/routines/:id/start', ({ params, body }) => {
+    const r = state.routines.find((x) => x.id === +params.id);
+    if (!r) throw new Error('Séance type introuvable');
+    if (!isDate(body.date)) throw new Error('Date invalide');
+    let w = workoutOf(body.date);
+    if (!w) { w = { id: nid('workouts'), date: body.date, notes: '' }; state.workouts.push(w); }
+    let added = 0;
+    for (const x of r.exercises) {
+      if (!exById(x.exercise_id)) continue;
+      for (const s of x.sets) { // valeurs de la séance type, telles quelles (ajoutées à celles déjà présentes)
+        state.sets.push({ id: nid('sets'), workout_id: w.id, exercise_id: x.exercise_id, reps: s.reps, weight: s.weight, minutes: s.minutes });
+        added++;
+      }
+    }
+    return { added };
+  });
+
+  // progression des poids
+  R('GET', '/progress/exercises', () => {
+    const wd = wDates(), per = new Map();
+    for (const s of state.sets) {
+      const d = wd.get(s.workout_id);
+      if (!d) continue;
+      const a = per.get(s.exercise_id) || { dates: new Set(), last: '' };
+      a.dates.add(d); if (d > a.last) a.last = d;
+      per.set(s.exercise_id, a);
+    }
+    return [...per].map(([id, a]) => ({ ...exById(id), sessions: a.dates.size, last: a.last })).filter((e) => e.name)
+      .map((e) => ({ id: e.id, name: e.name, muscle: e.muscle, type: e.type, sessions: e.sessions, last: e.last }))
+      .sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
+  });
+  R('GET', '/exercises/:id/progress', ({ params }) => {
+    const e = exById(+params.id);
+    if (!e) throw new Error('Introuvable');
+    const wd = wDates(), by = new Map();
+    for (const s of state.sets) {
+      if (s.exercise_id !== e.id) continue;
+      const d = wd.get(s.workout_id);
+      if (!d) continue;
+      if (!by.has(d)) by.set(d, []);
+      by.get(d).push(s);
+    }
+    const anyWeight = [...by.values()].some((ss) => ss.some((s) => s.weight > 0));
+    const metric = e.type === 'cardio' ? 'minutes' : anyWeight ? 'weight' : 'reps';
+    const sessions = [...by].sort((a, b) => a[0].localeCompare(b[0])).map(([date, ss]) => {
+      ss.sort((a, b) => a.id - b.id);
+      const value = metric === 'minutes' ? ss.reduce((t, s) => t + s.minutes, 0)
+        : metric === 'weight' ? Math.max(...ss.map((s) => s.weight)) : Math.max(...ss.map((s) => s.reps));
+      return { date, value: r1(value), sets: ss.map(({ reps, weight, minutes }) => ({ reps, weight, minutes })) };
+    });
+    return { exercise: e, metric, sessions };
+  });
+
   R('GET', '/summary', ({ q }) => {
     if (!isDate(q.date)) throw new Error('Date invalide');
     const w = workoutOf(q.date);
@@ -370,9 +534,11 @@ const Local = (() => {
   R('POST', '/import', ({ body }) => {
     if (!body || !TABLES.every((t) => Array.isArray(body[t]))) throw new Error('Fichier de sauvegarde invalide');
     const seq = { ...(body.seq || {}) };
-    for (const t of TABLES) seq[t] = Math.max(seq[t] || 0, ...body[t].map((r) => +r.id || 0));
+    const all = [...TABLES, 'recipes', 'routines'];
+    for (const t of all) seq[t] = Math.max(seq[t] || 0, ...(Array.isArray(body[t]) ? body[t] : []).map((r) => +r.id || 0));
     state = { version: 1, seq, settings: body.settings || {}, meta: { ...(body.meta || {}), lastBackup: Date.now() } };
-    for (const t of TABLES) state[t] = body[t];
+    for (const t of all) state[t] = Array.isArray(body[t]) ? body[t] : [];
+    ensureShape();
     return { ok: true };
   });
 

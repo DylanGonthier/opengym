@@ -70,7 +70,8 @@ small, .muted { color: var(--mu); }
 .set .n { width: 22px; color: var(--mu); font-size: 14px; text-align: center; }
 .set .u { color: var(--mu); font-size: 14px; width: 24px; }
 .set .inp { flex: 1; min-width: 0; }
-.set .del { background: none; border: 0; color: var(--mu); font-size: 20px; padding: 4px 8px; }
+.set .del { background: none; border: 0; color: var(--mu); font-size: 20px; padding: 4px 0; width: 32px; flex: none; text-align: center; }
+.set .sp { width: 32px; flex: none; }
 .tag { font-size: 12px; background: var(--ac-soft); color: var(--ac); border-radius: 8px; padding: 2px 8px; font-weight: 600; }
 .note { background: transparent; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; font-size: 14px; width: 100%; outline: none; }
 .note:focus { border-color: var(--ac); }
@@ -105,3 +106,20 @@ small, .muted { color: var(--mu); }
   background: var(--tx); color: #111; padding: 10px 16px; border-radius: 12px; font-size: 14px; max-width: 90vw; }
 .login { max-width: 360px; margin: 18vh auto 0; padding: 0 20px; display: flex; flex-direction: column; gap: 12px; }
 svg.chart { width: 100%; height: auto; }
+
+/* v1.1 : favoris, dialogues intégrés, onglets */
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.grid3 .btn { padding: 12px 6px; font-size: 15px; }
+.star { background: none; border: 0; color: var(--mu); font-size: 24px; line-height: 1; padding: 6px 8px; flex: none; }
+.star.on { color: #fbbf24; }
+.btn.pick { display: flex; justify-content: space-between; align-items: center; text-align: left; }
+.btn.danger-fill { background: var(--bad); border-color: var(--bad); color: #2b0707; }
+.btn.danger { color: var(--bad); }
+.backdrop.dlg { z-index: 40; align-items: center; padding: 20px; }
+.dialog { background: var(--s1); border: 1px solid var(--line); border-radius: 18px; width: 100%; max-width: 380px;
+  padding: 18px; display: flex; flex-direction: column; gap: 12px; font-size: 17px; }
+.dialog p { font-size: 15px; }
+.dlg-btns { display: flex; gap: 10px; flex-wrap: wrap; }
+.dlg-btns .btn { flex: 1 1 140px; }
+.pre { white-space: pre-line; }
+[hidden] { display: none !important; }
